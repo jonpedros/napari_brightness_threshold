@@ -1,0 +1,9 @@
+name: napari-brightness-threshold
+contributions:
+  commands:
+    - id: napari-brightness-threshold.apply
+      title: Apply Brightness Threshold
+      python_name: napari_brightness_threshold:apply_threshold
+  widgets:
+    - command: napari-brightness-threshold.apply
+      display_name: Brightness Threshold
