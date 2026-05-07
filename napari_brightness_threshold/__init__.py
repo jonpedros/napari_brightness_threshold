@@ -3,12 +3,7 @@ import napari
 from magicgui import magic_factory
 
 def on_init(widget):
-    # Safely call the widget on load. If another plugin acts up,
-    # it won't destroy our widget before it reaches the GUI.
-    try:
-        widget()
-    except Exception as e:
-        print(f"Ignored initial auto-run error: {e}")
+    widget()
 
 @magic_factory(
     auto_call=True,
@@ -20,8 +15,11 @@ def apply_threshold(
     image: napari.layers.Image, 
     threshold: int = 25
 ):
-    # Safety check: do nothing if no image is loaded yet
     if image is None or viewer is None:
+        return
+        
+    # Prevent recursive execution
+    if image.name.endswith("_thresholded"):
         return
         
     im0 = image.data
@@ -36,10 +34,10 @@ def apply_threshold(
     im0_float = im0.astype(float)
     inverted = 255.0 - im0_float
 
-    # 3. Thresholding (The Cutoff)
+    # 3. Thresholding
     cutoff = np.maximum(0, inverted - (255.0 - threshold))
 
-    # 4. Normalization (Contrast Stretching)
+    # 4. Normalization
     if cutoff.max() > 0:
         normalized = (cutoff / cutoff.max()) * 255.0
     else:
@@ -48,24 +46,50 @@ def apply_threshold(
     result_data = normalized.astype(np.uint8)
     layer_name = f"{image.name}_thresholded"
 
+    # --- Identify DLC layer ---
+    dlc_layer = None
+    for layer in viewer.layers:
+        if isinstance(layer, napari.layers.Points):
+            if "header" in layer.metadata or layer.name.startswith("CollectedData_"):
+                dlc_layer = layer
+                break
+
+    # --- FIX: Safely inherit metadata, but exclude "dlc" ---
+    # We copy the source metadata so DLC doesn't crash on insertion, 
+    # but we drop the "dlc" dict so it doesn't trigger DLC's delayed layer-scrambling timer.
+    safe_metadata = {}
+    if image.metadata:
+        for k, v in image.metadata.items():
+            if k != "dlc": 
+                safe_metadata[k] = v
+                
+    if "root" not in safe_metadata:
+        safe_metadata["root"] = ""
+
+    # --- Update or Create our Threshold Layer ---
     if layer_name in viewer.layers:
-        # Just update the data (super fast, no new layer created)
         viewer.layers[layer_name].data = result_data
     else:
-        # Create a new layer
-        new_layer = napari.layers.Image(result_data, name=layer_name)
+        new_layer = viewer.add_image(
+            result_data, 
+            name=layer_name,
+            opacity=1.0,
+            metadata=safe_metadata
+        )
         
-        # Calculate insertion index:
-        # len=1 -> max(1, 0) = 1 (Top)
-        # len=2 -> max(1, 1) = 1 (Second from top)
-        # len=3 -> max(1, 2) = 2 (Second from top)
-        insert_idx = max(1, len(viewer.layers) - 1)
-        
-        # Isolate the insertion step so aggressive third-party plugins 
-        # (like DeepLabCut) don't crash our plugin!
+        # --- Explicit Layer Ordering ---
         try:
-            viewer.layers.insert(insert_idx, new_layer)
-        except Exception:
-            # We silently pass because the layer still gets inserted;
-            # we just want to ignore DLC's traceback.
+            new_index = viewer.layers.index(new_layer)
+            
+            if dlc_layer:
+                dlc_index = viewer.layers.index(dlc_layer)
+                # This moves the threshold image exactly to the DLC layer's spot,
+                # popping the DLC layer up one position to sit directly on top.
+                if new_index != dlc_index:
+                    viewer.layers.move(new_index, dlc_index)
+        except ValueError:
             pass
+            
+    # --- Restore Safe Selection ---
+    if dlc_layer:
+        viewer.layers.selection.active = dlc_layer
